@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Transferência de arquivos via QR (Protótipo)</title>
+  <!-- Libs: QR gen, MD5, QR read -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/spark-md5/3.0.2/spark-md5.min.js"></script>
+  <script src="https://unpkg.com/jsqr/dist/jsQR.js"></script>
+  <style>
+    :root{
+      --bg:#0f1115; --panel:#151823; --muted:#8a8fa3; --text:#e6e9f2; --accent:#65c466; --accent-2:#4aa3ff;
+      --warn:#ffcc66; --bad:#ff6b6b;
+    }
+    *{box-sizing:border-box}
+    body{margin:0; font:16px/1.45 system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, 'Helvetica Neue', Arial; color:var(--text); background:radial-gradient(1200px 800px at 10% 0%, #161a26 0%, var(--bg) 60%);}    
+    header{padding:18px 20px; display:flex; gap:12px; align-items:center; border-bottom:1px solid #1f2330; background:linear-gradient(180deg,#111420,#0f1115)}
+    header h1{font-size:18px;margin:0;letter-spacing:.2px}
+    .badge{padding:2px 8px;border-radius:999px;background:#1e2433;color:var(--muted);font-size:12px}
+    main{max-width:1100px;margin:20px auto;padding:0 16px}
+
+    .tabs{display:flex; gap:8px; margin-bottom:16px}
+    .tab{border:1px solid #23283a;border-bottom:none;border-radius:10px 10px 0 0;padding:10px 14px;cursor:pointer;background:#131724;color:var(--muted)}
+    .tab.active{background:var(--panel); color:var(--text);}
+
+    .card{background:var(--panel); border:1px solid #23283a; border-radius:14px; padding:16px;}
+    .grid{display:grid; gap:16px}
+    @media(min-width:900px){
+      .grid-2{grid-template-columns: 1.1fr .9fr}
+    }
+
+    label{display:block; font-weight:600; margin-bottom:8px}
+    input[type="file"], input[type="number"], input[type="text"], select{width:100%; background:#0f1320; border:1px solid #2a3046; color:var(--text); padding:10px 12px; border-radius:10px}
+    input[type="range"]{width:100%}
+    button{background:linear-gradient(180deg,#2a6fff,#1e56c9); border:0; padding:10px 14px; color:#fff; border-radius:10px; cursor:pointer; font-weight:600}
+    button.ghost{background:#1a2033; border:1px solid #2a3046}
+
+    .muted{color:var(--muted)}
+    .row{display:flex; gap:10px; align-items:center; flex-wrap:wrap}
+    .spacer{height:1px;background:#23283a;margin:10px 0}
+
+    .qrStage{display:grid; place-items:center; width:100%; aspect-ratio:1/1; background:#0e1220; border:1px dashed #2a3046; border-radius:10px}
+    #qrCanvasImg{max-width:92%; max-height:92%}
+
+    .meta{display:grid; grid-template-columns:1fr 1fr; gap:8px; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; background:#0f1320; border:1px solid #2a3046; border-radius:10px; padding:10px}
+    .meta div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+    .pill{display:inline-flex; align-items:center; gap:8px; background:#12192a; border:1px solid #2a3046; padding:8px 10px; border-radius:999px}
+
+    .partsGrid{display:grid; grid-template-columns: repeat(auto-fill, minmax(46px,1fr)); gap:6px}
+    .part{display:grid; place-items:center; border:1px solid #2a3046; border-radius:8px; padding:8px; font-size:12px; color:var(--muted); background:#0f1320}
+    .part.ok{background:#0f1f16; color:#b6f3b8; border-color:#234c2a}
+
+    .cam{position:relative; background:#000; border-radius:12px; overflow:hidden; border:1px solid #23283a}
+    .cam video{width:100%; display:block}
+    .hint{font-size:13px; color:var(--muted)}
+    .good{color:var(--accent)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+    .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
+
+    .footer{opacity:.8; font-size:12px; margin-top:12px; color:var(--muted)}
+    a{color:var(--accent-2)}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="badge">Protótipo</div>
+    <h1>Transferência de Arquivos via QR</h1>
+  </header>
+  <main>
+    <div class="tabs">
+      <div class="tab active" data-tab="gen">Gerar QRCodes</div>
+      <div class="tab" data-tab="read">Ler QRCodes</div>
+    </div>
+
+    <!-- GERADOR -->
+    <section id="gen" class="card grid grid-2">
+      <div>
+        <div class="row" style="justify-content:space-between">
+          <div class="pill"><span>1</span><strong>Selecionar arquivo</strong></div>
+          <div class="muted" id="fileInfo">Nenhum arquivo</div>
+        </div>
+        <div class="spacer"></div>
+        <input type="file" id="fileInput" />
+
+        <div style="height:16px"></div>
+        <label for="chunkSize">Tamanho de cada parte (caracteres Base64)</label>
+        <input type="number" id="chunkSize" min="200" step="50" value="1000" />
+        <div class="hint">Sugestão: 800–1500 para leitura confiável (depende da câmera/iluminação).</div>
+
+        <div style="height:16px"></div>
+        <div class="row">
+          <button id="btnBuild" disabled>Gerar QRs</button>
+          <button id="btnReset" class="ghost">Limpar</button>
+        </div>
+
+        <div style="height:16px"></div>
+        <div class="meta" id="metaBox" hidden>
+          <div><strong>MD5:</strong> <span id="md5"></span></div>
+          <div><strong>Partes (N):</strong> <span id="partsCount"></span></div>
+          <div><strong>Nome:</strong> <span id="fname"></span></div>
+          <div><strong>Tamanho:</strong> <span id="fsize"></span></div>
+        </div>
+
+        <div style="height:16px"></div>
+        <div id="rangeBox" hidden>
+          <label>Selecionar QR (# <span id="rangeVal">0</span> / <span id="rangeMax">0</span>)</label>
+          <input type="range" id="qrRange" min="0" max="0" value="0" />
+          <div class="hint">QR #0 é o <strong>QR de metadados</strong> (MD5 + N + nome + tipo). Os demais são as partes do arquivo.</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="qrStage"><div id="qrCanvasImg"></div></div>
+        <div style="height:8px"></div>
+        <div class="row" style="justify-content:space-between">
+          <div class="muted">Conteúdo do QR atual: <code class="mono" id="qrPreviewKind">—</code></div>
+          <button id="btnOpenNew" class="ghost" title="Abrir este QR em nova aba">Abrir QR atual</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEITOR -->
+    <section id="read" class="card grid grid-2" hidden>
+      <div>
+        <div class="pill"><span>📷</span><strong>Ler QRs com a câmera</strong></div>
+        <div class="hint" style="margin-top:8px">Aproxime a câmera do dispositivo dos QRs exibidos na aba "Gerar". Primeiro leia o QR de metadados (#0).</div>
+        <div style="height:10px"></div>
+        <div class="cam">
+          <video id="video" playsinline></video>
+          <canvas id="capture" style="display:none"></canvas>
+        </div>
+        <div class="row" style="margin-top:8px; gap:8px">
+          <button id="btnStart">Iniciar câmera</button>
+          <button id="btnStop" class="ghost">Parar</button>
+          <select id="cameraSelect"></select>
+        </div>
+        <div class="footer">Se a leitura estiver difícil, reduza o tamanho do chunk ou aumente o zoom do QR exibido na tela emissora.</div>
+      </div>
+
+      <div>
+        <div class="pill"><span>📦</span><strong>Progresso</strong></div>
+        <div style="height:8px"></div>
+        <div class="meta" id="recvMetaBox" hidden>
+          <div><strong>MD5 (origem):</strong> <span id="rMd5"></span></div>
+          <div><strong>Partes esperadas:</strong> <span id="rN"></span></div>
+          <div><strong>Nome:</strong> <span id="rName"></span></div>
+          <div><strong>MIME:</strong> <span id="rType"></span></div>
+        </div>
+        <div style="height:8px"></div>
+        <div id="partsPanel" hidden>
+          <div class="row" style="justify-content:space-between">
+            <div>Partes recebidas: <strong id="recvCount">0</strong>/<span id="recvTotal">0</span></div>
+            <div class="muted">MD5 recebido: <span id="md5Status">—</span></div>
+          </div>
+          <div class="partsGrid" id="partsGrid"></div>
+          <div class="row" style="margin-top:8px; gap:8px">
+            <button id="btnAssemble" disabled>Montar & baixar</button>
+            <button id="btnClearRecv" class="ghost">Limpar leitura</button>
+          </div>
+          <div class="hint">A montagem será liberada quando todas as partes forem lidas. O arquivo montado terá seu MD5 verificado.</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="footer">Feito em HTML + CSS + JS. Bibliotecas: qrcodejs, spark-md5, jsQR. Nenhum backend.</div>
+  </main>
+
+<script>
+// ---------- Utils ----------
+const $$ = s => document.querySelector(s);
+const $$$ = s => Array.from(document.querySelectorAll(s));
+
+function humanSize(bytes){
+  const units=['B','KB','MB','GB'];
+  let i=0, n=bytes;
+  while(n>=1024 && i<units.length-1){n/=1024;i++}
+  return `${n.toFixed(n>=10?0:1)} ${units[i]}`;
+}
+
+function abToBase64(arrayBuffer){
+  // Efficient chunked conversion to base64
+  const bytes = new Uint8Array(arrayBuffer);
+  let binary = '';
+  const chunk = 0x8000; // 32Ki chars per chunk
+  for(let i=0;i<bytes.length;i+=chunk){
+    const sub = bytes.subarray(i, i+chunk);
+    binary += String.fromCharCode.apply(null, sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64){
+  const bin = atob(b64);
+  const len = bin.length;
+  const arr = new Uint8Array(len);
+  for(let i=0;i<len;i++) arr[i] = bin.charCodeAt(i);
+  return arr.buffer;
+}
+
+function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
+
+// ---------- Tabs ----------
+$$$('.tab').forEach(t=>t.addEventListener('click',()=>{
+  $$$('.tab').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');
+  const target = t.dataset.tab;
+  $$('#gen').hidden = target!=='gen';
+  $$('#read').hidden = target!=='read';
+}));
+
+// ---------- Generator state ----------
+let genState = { file:null, fname:'', ftype:'', fsize:0, md5:'', base64:'', chunks:[], meta:null };
+let qrImages = []; // data URLs per QR index (0 = meta)
+let currentQRIndex = 0;
+let qrcodeObj = null;
+
+function resetGen(){
+  genState = { file:null, fname:'', ftype:'', fsize:0, md5:'', base64:'', chunks:[], meta:null };
+  qrImages = []; currentQRIndex = 0;
+  $$('#fileInfo').textContent = 'Nenhum arquivo';
+  $$('#btnBuild').disabled = true;
+  $$('#metaBox').hidden = true;
+  $$('#rangeBox').hidden = true;
+  $$('#qrCanvasImg').innerHTML='';
+  $$('#qrPreviewKind').textContent='—';
+}
+
+$$('#btnReset').addEventListener('click', resetGen);
+
+$$('#fileInput').addEventListener('change', async (e)=>{
+  const f = e.target.files[0];
+  if(!f){ resetGen(); return; }
+  genState.file = f;
+  genState.fname = f.name;
+  genState.ftype = f.type || 'application/octet-stream';
+  genState.fsize = f.size;
+  $$('#fileInfo').textContent = `${f.name} · ${humanSize(f.size)}`;
+  $$('#btnBuild').disabled = false;
+});
+
+async function buildQRs(){
+  const chunkSize = Math.max(200, parseInt($$('#chunkSize').value||'1000',10));
+  const f = genState.file;
+  if(!f) return;
+
+  // Read file as ArrayBuffer and compute MD5 (bytes)
+  const buf = await f.arrayBuffer();
+  genState.md5 = SparkMD5.ArrayBuffer.hash(buf);
+
+  // Convert to base64
+  genState.base64 = abToBase64(buf);
+
+  // Split into chunks
+  const b64 = genState.base64;
+  const chunks = [];
+  for(let i=0;i<b64.length;i+=chunkSize){
+    chunks.push(b64.slice(i, i+chunkSize));
+  }
+  genState.chunks = chunks;
+
+  // Prepare metadata QR (index 0)
+  const meta = {
+    t:'meta',
+    md5: genState.md5,
+    n: chunks.length,
+    name: genState.fname,
+    type: genState.ftype,
+    size: genState.fsize,
+    v: 1
+  };
+  genState.meta = meta;
+
+  // Generate all QR images to cache for smooth navigation
+  qrImages = [];
+
+  // Ensure container
+  if(!qrcodeObj){ qrcodeObj = new QRCode('qrCanvasImg', {text:'', width:640, height:640, correctLevel: QRCode.CorrectLevel.M}); }
+
+  async function renderQRToDataURL(obj, text){
+    return new Promise((resolve)=>{
+      // qrcodejs renders into an img within container; we recreate to capture
+      obj.clear();
+      obj.makeCode(text);
+      // Wait a tick for DOM
+      requestAnimationFrame(()=>{
+        const img = $$('#qrCanvasImg img');
+        if(!img){ resolve(null); return; }
+        // Convert image to a canvas to grab dataURL (safer cross-browser than cloning)
+        const can = document.createElement('canvas');
+        can.width = img.naturalWidth || 640;
+        can.height = img.naturalHeight || 640;
+        const ctx = can.getContext('2d');
+        ctx.drawImage(img,0,0,can.width,can.height);
+        resolve(can.toDataURL('image/png'));
+      });
+    });
+  }
+
+  // Build meta QR first
+  const metaStr = JSON.stringify(meta);
+  $$('#qrPreviewKind').textContent = 'meta';
+  const metaURL = await renderQRToDataURL(qrcodeObj, metaStr);
+  qrImages.push(metaURL);
+
+  // Build chunk QRs
+  for(let i=0;i<chunks.length;i++){
+    const payload = JSON.stringify({t:'chunk', i, n:chunks.length, d:chunks[i], v:1});
+    const url = await renderQRToDataURL(qrcodeObj, payload);
+    qrImages.push(url);
+    // UI pulse (optional)
+    $$('#rangeMax').textContent = qrImages.length-1;
+  }
+
+  // Update UI meta
+  $$('#md5').textContent = genState.md5;
+  $$('#partsCount').textContent = chunks.length;
+  $$('#fname').textContent = genState.fname;
+  $$('#fsize').textContent = humanSize(genState.fsize);
+  $$('#metaBox').hidden = false;
+
+  // Range setup (0 = meta)
+  $$('#qrRange').min = 0;
+  $$('#qrRange').max = qrImages.length-1;
+  $$('#qrRange').value = 0;
+  $$('#rangeVal').textContent = 0;
+  $$('#rangeMax').textContent = qrImages.length-1;
+  $$('#rangeBox').hidden = false;
+  showQR(0);
+}
+
+$$('#btnBuild').addEventListener('click', buildQRs);
+
+function showQR(idx){
+  idx = Math.max(0, Math.min(idx, qrImages.length-1));
+  currentQRIndex = idx;
+  // Render cached image
+  const container = $$('#qrCanvasImg');
+  container.innerHTML = '';
+  const img = document.createElement('img');
+  img.src = qrImages[idx];
+  img.alt = `QR ${idx}`;
+  img.style.maxWidth = '92%';
+  img.style.maxHeight = '92%';
+  container.appendChild(img);
+  $$('#qrPreviewKind').textContent = (idx===0?'meta':`chunk #${idx-1}`);
+}
+
+$$('#qrRange').addEventListener('input', e=>{
+  const v = parseInt(e.target.value,10);
+  $$('#rangeVal').textContent = v;
+  showQR(v);
+});
+
+$$('#btnOpenNew').addEventListener('click', ()=>{
+  if(!qrImages.length) return;
+  const url = qrImages[currentQRIndex];
+  const win = window.open();
+  if(win){ win.document.write(`<img src="${url}" style="max-width:100%"/>`); }
+});
+
+// ---------- Reader state ----------
+let stream = null;
+let reading = false;
+const video = $$('#video');
+const canvas = $$('#capture');
+const ctx = canvas.getContext('2d');
+
+let recv = {
+  meta:null,               // {md5,n,name,type,size}
+  total:0,
+  parts: new Map(),        // i -> base64
+  seenMetaMd5: null,
+  lastDecode: 0
+};
+
+async function listCameras(){
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const cams = devices.filter(d=>d.kind==='videoinput');
+  const sel = $$('#cameraSelect');
+  sel.innerHTML = '';
+  cams.forEach((c,idx)=>{
+    const opt = document.createElement('option');
+    opt.value = c.deviceId; opt.textContent = c.label || `Câmera ${idx+1}`;
+    sel.appendChild(opt);
+  });
+}
+
+async function startCam(){
+  try{
+    await listCameras();
+    const devId = $$('#cameraSelect').value || undefined;
+    stream = await navigator.mediaDevices.getUserMedia({video:{deviceId: devId?{exact:devId}:undefined, facingMode:'environment'}, audio:false});
+    video.srcObject = stream; await video.play();
+    reading = true; loopScan();
+  }catch(err){ alert('Erro ao iniciar câmera: '+err); }
+}
+
+function stopCam(){
+  reading = false;
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; }
+}
+
+$$('#btnStart').addEventListener('click', startCam);
+$$('#btnStop').addEventListener('click', stopCam);
+
+function updateRecvUI(){
+  if(recv.meta){
+    $$('#recvMetaBox').hidden = false;
+    $$('#rMd5').textContent = recv.meta.md5;
+    $$('#rN').textContent = recv.meta.n;
+    $$('#rName').textContent = recv.meta.name;
+    $$('#rType').textContent = recv.meta.type;
+    $$('#partsPanel').hidden = false;
+    $$('#recvTotal').textContent = recv.meta.n;
+    // grid of parts
+    const grid = $$('#partsGrid');
+    grid.innerHTML = '';
+    for(let i=0;i<recv.meta.n;i++){
+      const div = document.createElement('div');
+      div.className = 'part'+(recv.parts.has(i)?' ok':'');
+      div.textContent = i;
+      grid.appendChild(div);
+    }
+    $$('#recvCount').textContent = recv.parts.size;
+    // md5 status
+    $$('#md5Status').innerHTML = recv.seenMetaMd5 ? `<span class="good">${recv.seenMetaMd5}</span>` : '—';
+    // assemble button
+    $$('#btnAssemble').disabled = !(recv.meta && recv.parts.size === recv.meta.n);
+  } else {
+    $$('#recvMetaBox').hidden = true;
+    $$('#partsPanel').hidden = true;
+  }
+}
+
+$$('#btnClearRecv').addEventListener('click', ()=>{
+  recv = { meta:null, total:0, parts:new Map(), seenMetaMd5:null, lastDecode:0 };
+  updateRecvUI();
+});
+
+async function loopScan(){
+  while(reading){
+    if(video.readyState >= 2){
+      const w = video.videoWidth, h = video.videoHeight;
+      canvas.width = w; canvas.height = h;
+      ctx.drawImage(video, 0, 0, w, h);
+      const img = ctx.getImageData(0, 0, w, h);
+      const code = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
+      if(code){
+        try{
+          const text = code.data;
+          if(Date.now() - recv.lastDecode < 300) { await sleep(50); continue; }
+          const obj = JSON.parse(text);
+          if(obj && obj.t === 'meta'){
+            if(!recv.meta){
+              recv.meta = obj; recv.total = obj.n; recv.seenMetaMd5 = obj.md5;
+              updateRecvUI();
+            }
+          } else if(obj && obj.t === 'chunk'){
+            if(!recv.meta){
+              // We can accept chunks before meta, but we need n from chunk to show partial grid
+              if(!recv.total) recv.total = obj.n || 0;
+            }
+            if(typeof obj.i === 'number' && typeof obj.d === 'string'){
+              if(!recv.parts.has(obj.i)){
+                recv.parts.set(obj.i, obj.d);
+                updateRecvUI();
+              }
+            }
+          }
+          recv.lastDecode = Date.now();
+        }catch(e){ /* ignore parse errors */ }
+      }
+    }
+    await sleep(120);
+  }
+}
+
+async function assembleAndDownload(){
+  if(!(recv.meta && recv.parts.size === recv.meta.n)) return;
+  // Reassemble base64 in order
+  const n = recv.meta.n;
+  let joined = '';
+  for(let i=0;i<n;i++){
+    const part = recv.parts.get(i);
+    if(typeof part !== 'string'){ alert('Parte faltando: '+i); return; }
+    joined += part;
+  }
+  // Bytes
+  const buf = base64ToBytes(joined);
+  // Validate MD5
+  const md5 = SparkMD5.ArrayBuffer.hash(buf);
+  if(md5 !== recv.meta.md5){
+    alert('MD5 não confere. Esperado '+recv.meta.md5+' mas obtido '+md5+'.');
+    return;
+  }
+  // Download
+  const blob = new Blob([buf], {type: recv.meta.type || 'application/octet-stream'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = recv.meta.name || 'arquivo.bin';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+$$('#btnAssemble').addEventListener('click', assembleAndDownload);
+
+// Camera select refresh on load (permission may be needed)
+if(navigator.mediaDevices?.enumerateDevices){ listCameras().catch(()=>{}); }
+
+</script>
+</body>
+</html>
